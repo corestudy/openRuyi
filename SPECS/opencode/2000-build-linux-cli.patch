@@ -1,0 +1,411 @@
+From a807f9de89165c1815a8c1200beca2ec73259e03 Mon Sep 17 00:00:00 2001
+From: corestudy <xianglun.ruyi@isrc.iscas.ac.cn>
+Date: Fri, 25 Dec 2026 21:18:46 +0800
+Subject: [PATCH] Build the Linux terminal CLI from source using Node and
+ esbuild
+
+Use the distribution esbuild sources for the Node entry point, bundle
+Solid components and resolve installed Linux libraries and helpers.
+Keep optional SDKs external and check the resulting module graph.
+
+Separate the media host from its context to avoid a circular wait
+during asynchronous TUI initialization. Exercise startup and shutdown
+of a private server through a real terminal.
+
+Signed-off-by: corestudy <xianglun.ruyi@isrc.iscas.ac.cn>
+---
+ packages/cli/script/linux-build.mjs           | 102 ++++++++++++++++++
+ packages/cli/script/linux-prelude.ts          |  76 +++++++++++++
+ packages/cli/script/verify-artifact.ts        |   4 +-
+ packages/cli/src/node/target.ts               |   4 +-
+ packages/cli/test/linux-terminal.test.mjs     |  56 ++++++++++
+ .../provider/claude-agent/claude/sdk.ts       |   2 +-
+ packages/tui/src/app.tsx                      |   3 +-
+ packages/tui/src/context/media-host.tsx       |  19 ++++
+ packages/tui/src/context/media.tsx            |  19 +---
+ 9 files changed, 262 insertions(+), 23 deletions(-)
+ create mode 100644 packages/cli/script/linux-build.mjs
+ create mode 100644 packages/cli/script/linux-prelude.ts
+ create mode 100644 packages/cli/test/linux-terminal.test.mjs
+ create mode 100644 packages/tui/src/context/media-host.tsx
+
+diff --git a/packages/cli/script/linux-build.mjs b/packages/cli/script/linux-build.mjs
+new file mode 100644
+index 0000000..d628e64
+--- /dev/null
++++ b/packages/cli/script/linux-build.mjs
+@@ -0,0 +1,102 @@
++import { transformAsync } from "@babel/core"
++import { build, transform } from "esbuild"
++import { mkdir, readFile, writeFile } from "node:fs/promises"
++import { resolve } from "node:path"
++
++const read = (file) => readFile(file, "utf8")
++const pkg = JSON.parse(await read("package.json"))
++await build({
++  stdin: {
++    contents: [
++      'export { nodePrelude } from "./script/linux-prelude"',
++      'export { nodeTarget } from "./src/node/target"',
++      'export { verifyArtifact, verifySimulationGraph } from "./script/verify-artifact"',
++      'export { encode } from "./src/app-archive"',
++    ].join("\n"),
++    resolveDir: process.cwd(),
++  },
++  bundle: true,
++  platform: "node",
++  packages: "external",
++  format: "esm",
++  target: "node26",
++  outfile: ".linux-tools.mjs",
++})
++const tools = await import("../.linux-tools.mjs")
++const target = tools.nodeTarget(process.platform, process.arch)
++const banner = tools.nodePrelude({ target })
++const definitions = {
++  OPENCODE_VERSION: pkg.version,
++  OPENCODE_CLI_NAME: "opencode",
++  OPENCODE_ARTIFACT: "cli-node",
++  OPENCODE_CHANNEL: "latest",
++  OPENCODE_LIBC: "glibc",
++  FFF_LIBC: "gnu",
++  "process.env.WS_NO_BUFFER_UTIL": "1",
++}
++const aliases = {
++  "solid-js/store": resolve("../../node_modules/solid-js/store/dist/store.js"),
++  "solid-js": resolve("../../node_modules/solid-js/dist/solid.js"),
++  ws: resolve("../../node_modules/ws/wrapper.mjs"),
++}
++const linux = {
++  name: "opencode-linux",
++  setup(context) {
++    context.onResolve({ filter: /^(solid-js(\/store)?|ws)$/ }, ({ path }) => ({ path: aliases[path] }))
++    context.onResolve({ filter: /^virtual:opencode-app-assets$/ }, ({ path }) => ({ path, namespace: "archive" }))
++    context.onLoad({ filter: /.*/, namespace: "archive" }, () => ({
++      contents: 'import { readFileSync } from "node:fs"; export default () => readFileSync(new URL("./assets/app-archive.bin", import.meta.url))',
++    }))
++    context.onLoad({ filter: /\.[jt]sx$/ }, async ({ path }) => {
++      const result = await transformAsync(await read(path), {
++        filename: path,
++        configFile: false,
++        babelrc: false,
++        presets: [
++          ["babel-preset-solid", { generate: "universal", moduleName: "@opentui/solid" }],
++          ["@babel/preset-typescript", { allExtensions: true, isTSX: true }],
++        ],
++      })
++      return { contents: result.code }
++    })
++  },
++}
++
++const result = await build({
++  entryPoints: ["src/node/index.ts"],
++  bundle: true,
++  platform: "node",
++  target: "node26",
++  format: "esm",
++  conditions: ["node"],
++  mainFields: ["module", "main"],
++  define: Object.fromEntries(Object.entries(definitions).map(([key, value]) => [key, JSON.stringify(value)])),
++  loader: { ".txt": "text", ".md": "text" },
++  // The upstream search layer uses ripgrep when the optional indexer is absent.
++  external: ["@ff-labs/fff-node"],
++  plugins: [linux],
++  metafile: true,
++  write: false,
++})
++const files = Object.keys(result.metafile.inputs).map((file) => resolve(file))
++tools.verifySimulationGraph(files)
++if (files.some((file) => file.includes("/@anthropic-ai/claude-agent-sdk/"))) {
++  throw new Error("Unexpected embedded optional Claude Agent SDK")
++}
++
++// A namespace re-export from the same file creates a self-await in esbuild
++// 0.28.2. Only omit calls to the enclosing initializer itself.
++let initializer
++const lines = result.outputFiles[0].text.split("\n").filter((line) => {
++  const match = /^var (init_\w+) = __esm\(\{$/.exec(line)
++  if (match) initializer = match[1]
++  if (line === "});") initializer = undefined
++  return !initializer || line !== "    await " + initializer + "();"
++})
++const { code } = await transform(lines.join("\n"), { target: "node26", format: "esm", minify: true })
++const output = "dist-node/opencode.mjs"
++await mkdir("dist-node/assets", { recursive: true })
++await writeFile(output, banner + "\n" + code)
++await writeFile("dist-node/assets/app-archive.bin", tools.encode([]))
++await tools.verifyArtifact(output)
++console.log("Verified", files.length, "inputs")
+diff --git a/packages/cli/script/linux-prelude.ts b/packages/cli/script/linux-prelude.ts
+new file mode 100644
+index 0000000..6b6528a
+--- /dev/null
++++ b/packages/cli/script/linux-prelude.ts
+@@ -0,0 +1,76 @@
++import { nodeExecArgv, photonWasmAsset } from "../src/node/target"
++import type { NodeTarget } from "../src/node/target"
++
++export function nodePrelude(input: { target: NodeTarget }) {
++  const promiseModule = `const sdk = globalThis[Symbol.for("opencode.plugin.v2.promise")]
++if (!sdk) throw new Error("OpenCode Promise plugin SDK is unavailable")
++export const Agent = sdk.Agent
++export const Command = sdk.Command
++export const Connection = sdk.Connection
++export const Credential = sdk.Credential
++export const Integration = sdk.Integration
++export const Model = sdk.Model
++export const Plugin = sdk.Plugin
++export const Provider = sdk.Provider
++export const Reference = sdk.Reference
++export const Skill = sdk.Skill`
++  const effectModule = promiseModule
++    .replace("opencode.plugin.v2.promise", "opencode.plugin.v2.effect")
++    .replace("Promise plugin", "Effect plugin")
++  const promisePluginModule = `const sdk = globalThis[Symbol.for("opencode.plugin.v2.promise")]
++if (!sdk) throw new Error("OpenCode Promise plugin SDK is unavailable")
++export const define = sdk.Plugin.define`
++  const effectPluginModule = promisePluginModule
++    .replace("opencode.plugin.v2.promise", "opencode.plugin.v2.effect")
++    .replace("Promise plugin", "Effect plugin")
++  const promiseToolModule = `export {}`
++  const effectToolModule = `const sdk = globalThis[Symbol.for("opencode.plugin.v2.effect")]
++if (!sdk) throw new Error("OpenCode Effect plugin SDK is unavailable")
++export const Error = sdk.Tool.Error
++`
++  return `#!/usr/bin/env -S node ${nodeExecArgv.join(" ")}
++import __cjs_mod__ from "node:module"
++import __ocPath from "node:path"
++import { fileURLToPath as __ocFileURLToPath } from "node:url"
++const __filename = import.meta.filename
++const __dirname = import.meta.dirname
++const require = __cjs_mod__.createRequire(import.meta.url)
++const __ocPluginModules = ${JSON.stringify({
++    "@opencode/plugin": "opencode:plugin-v2",
++    "@opencode/plugin/promise/plugin": "opencode:plugin-promise-plugin",
++    "@opencode/plugin/promise/tool": "opencode:plugin-promise-tool",
++    "@opencode/plugin/effect": "opencode:plugin-v2-effect",
++    "@opencode/plugin/effect/plugin": "opencode:plugin-v2-effect-plugin",
++    "@opencode/plugin/effect/tool": "opencode:plugin-v2-effect-tool",
++  })}
++const __ocPluginSources = ${JSON.stringify({
++    "opencode:plugin-v2": promiseModule,
++    "opencode:plugin-promise-plugin": promisePluginModule,
++    "opencode:plugin-promise-tool": promiseToolModule,
++    "opencode:plugin-v2-effect": effectModule,
++    "opencode:plugin-v2-effect-plugin": effectPluginModule,
++    "opencode:plugin-v2-effect-tool": effectToolModule,
++  })}
++__cjs_mod__.registerHooks({
++  resolve(__ocSpecifier, __ocContext, __ocNextResolve) {
++    const __ocUrl = __ocPluginModules[__ocSpecifier]
++    return __ocUrl ? { url: __ocUrl, shortCircuit: true } : __ocNextResolve(__ocSpecifier, __ocContext)
++  },
++  load(__ocUrl, __ocContext, __ocNextLoad) {
++    const __ocSource = __ocPluginSources[__ocUrl]
++    return __ocSource
++      ? { format: "module", source: __ocSource, shortCircuit: true }
++      : __ocNextLoad(__ocUrl, __ocContext)
++  },
++})
++const __ocAssetRoot = __ocFileURLToPath(new URL("./assets/", import.meta.url))
++process.env.OPENCODE_NODE_ASSETS_DIR = __ocAssetRoot
++process.env.OTUI_ASSET_ROOT = __ocAssetRoot
++process.env.OPENCODE_NODE_PTY_PATH = __ocPath.join(__ocAssetRoot, ${JSON.stringify(input.target.nodePtyEntryAsset)})
++process.env.OPENCODE_PARCEL_WATCHER_PATH = __ocPath.join(__ocAssetRoot, ${JSON.stringify(input.target.parcelWatcherAsset)})
++process.env.OPENCODE_PHOTON_WASM_PATH = __ocPath.join(__ocAssetRoot, ${JSON.stringify(photonWasmAsset)})
++process.env.OPENCODE_RIPGREP_PATH = "/usr/bin/rg"
++process.env.OPENCODE_PTY_BIN ??= "/usr/bin/opencode-pty"
++globalThis.__OPENCODE_PHOTON_WASM_PATH = process.env.OPENCODE_PHOTON_WASM_PATH
++if (process.platform === "linux") process.env.OPENTUI_LIBC = "glibc"`
++}
+diff --git a/packages/cli/script/verify-artifact.ts b/packages/cli/script/verify-artifact.ts
+index e090f25..b011c88 100644
+--- a/packages/cli/script/verify-artifact.ts
++++ b/packages/cli/script/verify-artifact.ts
+@@ -1,3 +1,5 @@
++import { createReadStream } from "node:fs"
++import { Readable } from "node:stream"
+ import { stat } from "node:fs/promises"
+ import path from "node:path"
+ import { collectFiles } from "./files"
+@@ -49,7 +51,7 @@ async function artifactFiles(target: string): Promise<string[]> {
+ 
+ async function scan(file: string) {
+   let trailing = ""
+-  const reader = Bun.file(file).stream().getReader()
++  const reader = Readable.toWeb(createReadStream(file)).getReader()
+   while (true) {
+     const chunk = await reader.read()
+     if (chunk.done) return
+diff --git a/packages/cli/src/node/target.ts b/packages/cli/src/node/target.ts
+index f753ebf..7405520 100644
+--- a/packages/cli/src/node/target.ts
++++ b/packages/cli/src/node/target.ts
+@@ -3,12 +3,12 @@ const platforms = ["darwin", "linux", "win32"] as const
+ export type NodeTarget = ReturnType<typeof nodeTarget>
+ 
+ export function nodeTarget(platform: string, arch: string) {
+-  if (!platforms.includes(platform as (typeof platforms)[number]) || (arch !== "arm64" && arch !== "x64")) {
++  if (!platforms.includes(platform as (typeof platforms)[number]) || (arch !== "arm64" && arch !== "x64" && !(platform === "linux" && arch === "riscv64"))) {
+     throw new Error(`Unsupported Node executable target: ${platform}-${arch}`)
+   }
+ 
+   const targetPlatform = platform as (typeof platforms)[number]
+-  const targetArch = arch as "arm64" | "x64"
++  const targetArch = arch as "arm64" | "x64" | "riscv64"
+   const nodePtyPackage = `@lydell/node-pty-${targetPlatform}-${targetArch}`
+   const parcelWatcherPackage = `@parcel/watcher-${targetPlatform}-${targetArch}${targetPlatform === "linux" ? "-glibc" : ""}`
+   const fffPackage = `@ff-labs/fff-bin-${targetPlatform}-${targetArch}${targetPlatform === "linux" ? "-gnu" : ""}`
+diff --git a/packages/cli/test/linux-terminal.test.mjs b/packages/cli/test/linux-terminal.test.mjs
+new file mode 100644
+index 0000000..64ebbf8
+--- /dev/null
++++ b/packages/cli/test/linux-terminal.test.mjs
+@@ -0,0 +1,56 @@
++// SPDX-License-Identifier: MIT
++import assert from "node:assert/strict"
++import { mkdir, mkdtemp, rm } from "node:fs/promises"
++import { createRequire } from "node:module"
++import { tmpdir } from "node:os"
++import { join } from "node:path"
++import test from "node:test"
++
++const require = createRequire(import.meta.url)
++const pty = require(join(process.env.OPENCODE_TEST_ASSETS, "@lydell", "node-pty-linux-" + process.arch))
++
++test("draw the standalone home screen and stop its private server", async () => {
++  const root = await mkdtemp(join(tmpdir(), "opencode-tty-"))
++  const cwd = join(root, "project")
++  await mkdir(cwd)
++  try {
++    const child = pty.spawn(process.env.OPENCODE_TEST_BIN, ["--standalone"], {
++      cwd, cols: 106, rows: 32, name: "xterm-256color",
++      env: {
++        PATH: process.env.PATH,
++        HOME: root,
++        LANG: "C.UTF-8",
++        TERM: "xterm-256color",
++        OPENCODE_DISABLE_AUTOUPDATE: "1",
++        OPENCODE_DISABLE_MODELS_FETCH: "1",
++      },
++    })
++    let frame = ""
++    let ready = false
++    const exit = await new Promise((resolve, reject) => {
++      const timeout = setTimeout(() => {
++        child.kill()
++        reject(new Error("Timed out waiting for the terminal UI to start or exit"))
++      }, 120000)
++      child.onExit((event) => {
++        clearTimeout(timeout)
++        resolve(event)
++      })
++      child.onData((data) => {
++        if (data.includes("\x1b[6n")) child.write("\x1b[1;1R")
++        if (data.includes("\x1b[c")) child.write("\x1b[?1;2c")
++        frame = (frame + data).slice(-131072)
++        const text = frame.replace(/\x1b\[[?0-9;:<>!]*[ -/]*[@-~]/g, "")
++        if (!ready && text.includes("commands") && text.includes("agents") && text.includes(process.env.OPENCODE_TEST_VERSION)) {
++          ready = true
++          child.write("\x04")
++        }
++      })
++    })
++    assert.ok(ready, "missing terminal command hints or version")
++    assert.equal(exit.exitCode, 0)
++    assert.ok(!exit.signal)
++  } finally {
++    await rm(root, { recursive: true, force: true })
++  }
++})
+diff --git a/packages/core/src/plugin/provider/claude-agent/claude/sdk.ts b/packages/core/src/plugin/provider/claude-agent/claude/sdk.ts
+index f64eae2..211eac7 100644
+--- a/packages/core/src/plugin/provider/claude-agent/claude/sdk.ts
++++ b/packages/core/src/plugin/provider/claude-agent/claude/sdk.ts
+@@ -1,6 +1,6 @@
+ export * as ClaudeSDK from "./sdk.js"
+ 
+-const importSdk = () => import("#claude-agent-sdk")
++const importSdk = async () => import(import.meta.resolve("@anthropic-ai/claude-agent-sdk"))
+ 
+ // Loaded on first use, so opencode starts without loading the SDK.
+ let sdk: ReturnType<typeof importSdk> | undefined
+diff --git a/packages/tui/src/app.tsx b/packages/tui/src/app.tsx
+index 16b7574..e2bdb3d 100644
+--- a/packages/tui/src/app.tsx
++++ b/packages/tui/src/app.tsx
+@@ -114,7 +114,8 @@ import { StorageProvider, useStorage } from "./context/storage"
+ import { SessionTerminalsProvider } from "./context/session-terminals"
+ import { ClientMcp } from "./context/client-mcp"
+ import { PanelProvider, usePanel } from "./context/panel"
+-import { MediaHost, MediaProvider, useMedia } from "./context/media"
++import { MediaHost } from "./context/media-host"
++import { MediaProvider, useMedia } from "./context/media"
+ import { SessionFrame } from "./component/session-frame"
+ import { createTuiClipboard } from "./clipboard"
+ 
+diff --git a/packages/tui/src/context/media-host.tsx b/packages/tui/src/context/media-host.tsx
+new file mode 100644
+index 0000000..5608ad6
+--- /dev/null
++++ b/packages/tui/src/context/media-host.tsx
+@@ -0,0 +1,19 @@
++import { Show } from "solid-js"
++import { MediaPip } from "../component/media/pip"
++import { MediaViewer } from "../component/media/viewer"
++import { useMedia } from "./media"
++
++/** Renders the viewer and PiP. Mount it once, inside the dialog provider and above the routes. */
++export function MediaHost() {
++  const media = useMedia()
++  return (
++    <>
++      <Show when={media.pip()} keyed>
++        {(pip) => <MediaPip pip={pip} />}
++      </Show>
++      <Show when={media.viewer()} keyed>
++        {(request) => <MediaViewer request={request} />}
++      </Show>
++    </>
++  )
++}
+diff --git a/packages/tui/src/context/media.tsx b/packages/tui/src/context/media.tsx
+index ff07700..af37a22 100644
+--- a/packages/tui/src/context/media.tsx
++++ b/packages/tui/src/context/media.tsx
+@@ -7,11 +7,9 @@ import {
+   type TimerHandle,
+ } from "@opentui/core"
+ import { useRenderer } from "@opentui/solid"
+-import { createContext, createEffect, createSignal, on, onCleanup, Show, useContext, type JSX } from "solid-js"
++import { createContext, createEffect, createSignal, on, onCleanup, useContext, type JSX } from "solid-js"
+ import { createMediaFiles } from "../component/media/file"
+ import { mediaFileKey, type MediaItem } from "../component/media/model"
+-import { MediaPip } from "../component/media/pip"
+-import { MediaViewer } from "../component/media/viewer"
+ import { useRichMedia } from "../config/flag"
+ 
+ type MediaSound = Readonly<{ muted?: boolean; volume?: number; loop?: boolean }>
+@@ -304,18 +302,3 @@ function durationKey(item: MediaItem) {
+ function sameKeys(a: ReadonlySet<string>, b: ReadonlySet<string>) {
+   return a.size === b.size && [...a].every((key) => b.has(key))
+ }
+-
+-/** Renders the viewer and PiP. Mount it once, inside the dialog provider and above the routes. */
+-export function MediaHost() {
+-  const media = useMedia()
+-  return (
+-    <>
+-      <Show when={media.pip()} keyed>
+-        {(pip) => <MediaPip pip={pip} />}
+-      </Show>
+-      <Show when={media.viewer()} keyed>
+-        {(request) => <MediaViewer request={request} />}
+-      </Show>
+-    </>
+-  )
+-}
+-- 
+2.47.3
+
