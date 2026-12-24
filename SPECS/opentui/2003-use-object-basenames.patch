@@ -1,0 +1,31 @@
+From 4086b0b5413207ddaff18bb0b3110fe04bad7552 Mon Sep 17 00:00:00 2001
+From: corestudy <xianglun.ruyi@isrc.iscas.ac.cn>
+Date: Thu, 24 Dec 2026 19:46:09 +0800
+Subject: [PATCH] Store only object basenames in the Linux static library
+
+Zig passes cache paths and absolute FFmpeg paths to the archive
+writer. GNU strip tries to create those directories when rewriting
+the archive. Use basenames for the retained members, preserving
+their order and data even when multiple names coincide.
+
+Signed-off-by: corestudy <xianglun.ruyi@isrc.iscas.ac.cn>
+---
+ packages/native/scripts/bundle-libcxx.zig | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/packages/native/scripts/bundle-libcxx.zig b/packages/native/scripts/bundle-libcxx.zig
+index 5d66ee3..ade2793 100644
+--- a/packages/native/scripts/bundle-libcxx.zig
++++ b/packages/native/scripts/bundle-libcxx.zig
+@@ -62,7 +62,7 @@ pub fn main(init: std.process.Init) !void {
+         var it = undefined_names.keyIterator();
+         while (it.next()) |name| calls_runtime = calls_runtime or runtime.contains(name.*);
+         if (!calls_runtime) {
+-            try rest.append(arena, member);
++            try rest.append(arena, .{ .name = std.fs.path.basename(member.name), .data = member.data });
+             it = undefined_names.keyIterator();
+             while (it.next()) |name| try needed.put(arena, name.*, {});
+             continue;
+-- 
+2.47.3
+
