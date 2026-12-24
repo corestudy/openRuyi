@@ -1,0 +1,30 @@
+From c8bcffb94740f9a98ca2e98b8ebb38f1dd0636d5 Mon Sep 17 00:00:00 2001
+From: corestudy <xianglun.ruyi@isrc.iscas.ac.cn>
+Date: Thu, 24 Dec 2026 12:09:20 +0800
+Subject: [PATCH] Accept RISC-V Linux in the OpenTUI Node loader
+
+Validate the Linux target before opening the system library via
+OPENTUI_LIB_PATH. The Node loader otherwise rejects riscv64 before
+the library path is considered.
+
+Signed-off-by: corestudy <xianglun.ruyi@isrc.iscas.ac.cn>
+---
+ chunk-node-0d21k9fy.js | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/chunk-node-0d21k9fy.js b/chunk-node-0d21k9fy.js
+index 41bc524..a56b88f 100644
+--- a/chunk-node-0d21k9fy.js
++++ b/chunk-node-0d21k9fy.js
+@@ -6008,7 +6008,7 @@ var NATIVE_FILE_NAMES = {
+   win32: "opentui.dll"
+ };
+ function getNativeAssetDescriptor(target) {
+-  if (!Object.hasOwn(NATIVE_FILE_NAMES, target.platform) || target.arch !== "arm64" && target.arch !== "x64") {
++  if (!Object.hasOwn(NATIVE_FILE_NAMES, target.platform) || target.arch !== "arm64" && target.arch !== "x64" && !(target.platform === "linux" && target.arch === "riscv64")) {
+     throw new Error(`Unsupported OpenTUI Node asset target: ${String(target.platform)}-${String(target.arch)}`);
+   }
+   if (target.libc !== undefined && target.libc !== "glibc" && target.libc !== "musl") {
+-- 
+2.47.3
+

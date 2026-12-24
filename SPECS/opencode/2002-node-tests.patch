@@ -1,0 +1,184 @@
+From 3d6dd9b74f6ab87cbe3c05563267d66546ef9987 Mon Sep 17 00:00:00 2001
+From: corestudy <xianglun.ruyi@isrc.iscas.ac.cn>
+Date: Thu, 24 Dec 2026 12:13:37 +0800
+Subject: [PATCH] Run archive and debug path tests with Node.js
+
+Use the Node test runner, file APIs and assertions for the upstream
+archive round trips and CLI path checks. Exercise the installed CLI
+instead of starting a TypeScript process through Bun.
+
+Signed-off-by: corestudy <xianglun.ruyi@isrc.iscas.ac.cn>
+---
+ packages/cli/script/app-assets.ts     |  3 +-
+ packages/cli/test/app-archive.test.ts | 23 +++++++--------
+ packages/cli/test/debug-paths.test.ts | 40 ++++++++++++---------------
+ 3 files changed, 32 insertions(+), 34 deletions(-)
+
+diff --git a/packages/cli/script/app-assets.ts b/packages/cli/script/app-assets.ts
+index 517df8f..6c56657 100644
+--- a/packages/cli/script/app-assets.ts
++++ b/packages/cli/script/app-assets.ts
+@@ -1,3 +1,4 @@
++import { readFile } from "node:fs/promises"
+ import { existsSync } from "node:fs"
+ import path from "node:path"
+ import { promisify } from "node:util"
+@@ -31,7 +32,7 @@ export async function buildAppArchive(channel: string, _version: string, options
+         .filter((key) => !key.endsWith(".br") && !key.endsWith(".map") && key !== "SHA256SUMS")
+         .toSorted()
+         .map(async (key) => {
+-          const body = Buffer.from(await Bun.file(path.join(root, key)).arrayBuffer())
++          const body = await readFile(path.join(root, key))
+           // Independent entries let the server materialize only assets the browser requests.
+           return [key, await compress(body, channel)] as const
+         }),
+diff --git a/packages/cli/test/app-archive.test.ts b/packages/cli/test/app-archive.test.ts
+index 93b54fc..40e17f9 100644
+--- a/packages/cli/test/app-archive.test.ts
++++ b/packages/cli/test/app-archive.test.ts
+@@ -1,4 +1,5 @@
+-import { describe, expect, test } from "bun:test"
++import { describe, test } from "node:test"
++import assert from "node:assert/strict"
+ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
+ import { tmpdir } from "node:os"
+ import path from "node:path"
+@@ -16,8 +17,8 @@ describe("app archive", () => {
+ 
+     const assets = AppArchive.decode(AppArchive.encode(entries))
+ 
+-    expect(Object.keys(assets)).toEqual(entries.map((entry) => entry[0]))
+-    entries.forEach(([key, body]) => expect(assets[key]).toEqual(body))
++    assert.deepStrictEqual(Object.keys(assets), entries.map((entry) => entry[0]))
++    entries.forEach(([key, body]) => assert.deepStrictEqual(new Uint8Array(assets[key]), body))
+   })
+ 
+   test("reads an archive that starts partway into its buffer", () => {
+@@ -25,11 +26,11 @@ describe("app archive", () => {
+     const shared = new Uint8Array(archive.length + 7)
+     shared.set(archive, 7)
+ 
+-    expect(AppArchive.decode(shared.subarray(7))["sw.js"]).toEqual(new Uint8Array([1, 2, 3]))
++    assert.deepStrictEqual(AppArchive.decode(shared.subarray(7))["sw.js"], new Uint8Array([1, 2, 3]))
+   })
+ 
+   test("reads an empty archive as no assets", () => {
+-    expect(AppArchive.decode(AppArchive.encode([]))).toEqual({})
++    assert.deepStrictEqual(AppArchive.decode(AppArchive.encode([])), {})
+   })
+ 
+   test("buildAppArchive requires Rune Web bundle unless skipBuild is set, and skips .br/.map sidecars", async () => {
+@@ -37,12 +38,12 @@ describe("app archive", () => {
+     const previous = process.env.OPENCODE_WEB_DIR
+     try {
+       process.env.OPENCODE_WEB_DIR = path.join(dir, "missing")
+-      expect(AppArchive.decode(await buildAppArchive("beta", "0.0.0-test", { skipBuild: true }))).toEqual({})
+-      await expect(buildAppArchive("beta", "0.0.0-test")).rejects.toThrow("Rune Web bundle not found")
++      assert.deepStrictEqual(AppArchive.decode(await buildAppArchive("beta", "0.0.0-test", { skipBuild: true })), {})
++      await assert.rejects(buildAppArchive("beta", "0.0.0-test"), /Rune Web bundle not found/)
+ 
+       process.env.OPENCODE_WEB_DIR = dir
+       await writeFile(path.join(dir, "index.html"), "<html>rune</html>")
+-      await expect(buildAppArchive("beta", "0.0.0-test")).rejects.toThrow("incomplete")
++      await assert.rejects(buildAppArchive("beta", "0.0.0-test"), /incomplete/)
+ 
+       await mkdir(path.join(dir, "fonts"), { recursive: true })
+       await writeFile(path.join(dir, "boot.js"), "console.log('boot')")
+@@ -53,15 +54,15 @@ describe("app archive", () => {
+       await writeFile(path.join(dir, "fonts", "InterVariable.woff2"), new Uint8Array([7, 8, 9]))
+ 
+       const archive = AppArchive.decode(await buildAppArchive("beta", "0.0.0-test"))
+-      expect(Object.keys(archive)).toEqual([
++      assert.deepStrictEqual(Object.keys(archive), [
+         "app.js",
+         "app_bg.wasm",
+         "boot.js",
+         "fonts/InterVariable.woff2",
+         "index.html",
+       ])
+-      expect(brotliDecompressSync(archive["index.html"]!).toString()).toBe("<html>rune</html>")
+-      expect(new Uint8Array(brotliDecompressSync(archive["app_bg.wasm"]!))).toEqual(new Uint8Array([0, 97, 115, 109]))
++      assert.equal(brotliDecompressSync(archive["index.html"]!).toString(), "<html>rune</html>")
++      assert.deepStrictEqual(new Uint8Array(brotliDecompressSync(archive["app_bg.wasm"]!)), new Uint8Array([0, 97, 115, 109]))
+     } finally {
+       if (previous === undefined) delete process.env.OPENCODE_WEB_DIR
+       else process.env.OPENCODE_WEB_DIR = previous
+diff --git a/packages/cli/test/debug-paths.test.ts b/packages/cli/test/debug-paths.test.ts
+index 0f5fc34..b9f0e55 100644
+--- a/packages/cli/test/debug-paths.test.ts
++++ b/packages/cli/test/debug-paths.test.ts
+@@ -1,18 +1,20 @@
+-import { describe, expect, test } from "bun:test"
++import { describe, test } from "node:test"
++import assert from "node:assert/strict"
+ import fs from "node:fs/promises"
+ import os from "node:os"
+ import path from "node:path"
+-import { renderHelp } from "./fixture/help"
++import { spawnSync } from "node:child_process"
++import { existsSync } from "node:fs"
+ 
+ describe("debug paths command", () => {
+   test("is included in troubleshooting help", async () => {
+-    const [debug, paths] = await Promise.all([renderHelp(["debug", "--help"]), renderHelp(["debug", "paths", "--help"])])
++    const [debug, paths] = await Promise.all([cli(["debug", "--help"]), cli(["debug", "paths", "--help"])])
+ 
+-    expect(debug.exitCode).toBe(0)
+-    expect(debug.stdout).toContain("paths")
+-    expect(debug.stdout).toContain("Show global paths (data, config, cache, state)")
+-    expect(paths.exitCode).toBe(0)
+-    expect(paths.stdout).toContain("opencode debug paths [flags]")
++    assert.equal(debug.exitCode, 0)
++    assert.ok(debug.stdout.includes("paths"))
++    assert.ok(debug.stdout.includes("Show global paths (data, config, cache, state)"))
++    assert.equal(paths.exitCode, 0)
++    assert.ok(paths.stdout.includes("opencode debug paths [flags]"))
+   })
+ 
+   test("prints resolved global paths without starting a server", async () => {
+@@ -32,8 +34,8 @@ describe("debug paths command", () => {
+           .map((line) => line.trim().split(/\s+/, 2)),
+       )
+ 
+-      expect({ exitCode: result.exitCode, stderr: result.stderr }).toEqual({ exitCode: 0, stderr: "" })
+-      expect(paths).toMatchObject({
++      assert.deepStrictEqual({ exitCode: result.exitCode, stderr: result.stderr }, { exitCode: 0, stderr: "" })
++      assert.partialDeepStrictEqual(paths, {
+         home: os.homedir(),
+         data: path.join(root, "data", "opencode"),
+         config: path.join(root, "config", "opencode"),
+@@ -43,8 +45,8 @@ describe("debug paths command", () => {
+         log: path.join(root, "data", "opencode", "log"),
+         repos: path.join(root, "data", "opencode", "repos"),
+       })
+-      expect(paths.tmp).toBeTruthy()
+-      expect(await Bun.file(path.join(root, "state", "opencode", "service-local.json")).exists()).toBe(false)
++      assert.ok(paths.tmp)
++      assert.equal(existsSync(path.join(root, "state", "opencode", "service-local.json")), false)
+     } finally {
+       await fs.rm(root, { recursive: true, force: true })
+     }
+@@ -52,16 +54,10 @@ describe("debug paths command", () => {
+ })
+ 
+ async function cli(args: string[], env?: Record<string, string>) {
+-  const child = Bun.spawn([process.execPath, "run", path.join(import.meta.dir, "../src/index.ts"), ...args], {
+-    cwd: path.join(import.meta.dir, ".."),
++  const child = spawnSync(process.env.OPENCODE_TEST_BIN!, args, {
+     env: { ...process.env, ...env },
+-    stdout: "pipe",
+-    stderr: "pipe",
++    encoding: "utf8",
+   })
+-  const [stdout, stderr, exitCode] = await Promise.all([
+-    new Response(child.stdout).text(),
+-    new Response(child.stderr).text(),
+-    child.exited,
+-  ])
+-  return { stdout, stderr, exitCode }
++  if (child.error) throw child.error
++  return { stdout: child.stdout, stderr: child.stderr, exitCode: child.status }
+ }
+-- 
+2.47.3
+
