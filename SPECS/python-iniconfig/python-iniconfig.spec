@@ -2,18 +2,19 @@
 # SPDX-FileCopyrightText: (C) 2025 openRuyi Project Contributors
 # SPDX-FileContributor: Zheng Junjie <zhengjunjie@iscas.ac.cn>
 # SPDX-FileContributor: misaka00251 <liuxin@iscas.ac.cn>
+# SPDX-FileContributor: corestudy <xianglun.ruyi@isrc.iscas.ac.cn>
 #
 # SPDX-License-Identifier: MulanPSL-2.0
 
 %global srcname iniconfig
 
 Name:           python-%{srcname}
-Version:        2.3.0
+Version:        2.3.1
 Release:        %autorelease
 Summary:        Brain-dead simple parsing of ini files
 License:        MIT
 URL:            http://github.com/RonnyPfannschmidt/iniconfig
-#!RemoteAsset:  sha256:c76315c77db068650d49c5b56314774a7804df16fee4402c1f19d6d15d8c4730
+#!RemoteAsset:  sha256:67f4b9c50da0dedf52af349e7749a80a9057a5031199791b906c3bb3ae878960
 Source0:        https://files.pythonhosted.org/packages/source/i/%{srcname}/%{srcname}-%{version}.tar.gz
 BuildArch:      noarch
 BuildSystem:    pyproject
