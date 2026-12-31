@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: (C) 2026 Institute of Software, Chinese Academy of Sciences (ISCAS)
 # SPDX-FileCopyrightText: (C) 2026 openRuyi Project Contributors
 # SPDX-FileContributor: CHEN Xuan <chenxuan@iscas.ac.cn>
+# SPDX-FileContributor: corestudy <xianglun.ruyi@isrc.iscas.ac.cn>
 #
 # SPDX-License-Identifier: MulanPSL-2.0
 
@@ -10,7 +11,7 @@
 
 %global onednn_ver 3.10
 
-%global llvm_maj_ver 22
+%global llvm_maj_ver 23
 
 %if "%{flavor}" == "rocm"
 %bcond rocm 1
@@ -145,6 +146,12 @@ Conflicts:      python-%{srcname}-rocm
 2006-CPU-backend-OpenMP-path.patch
 %endif
 2007-allow-building-against-python-3.15.patch
+%if %{with rocm}
+# Use HIP fp16 intrinsics instead of 16-bit inline asm rejected by LLVM 23 True16 on gfx11/gfx12
+2008-rocm-use-hip-fp16-intrinsics-for-true16.patch
+# Bitcast v16bf16 arguments to v16i16 for LLVM 23 __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32
+2009-rocm-bitcast-bf16-wmma-args-for-llvm23.patch
+%endif
 
 %description
 vLLM is a fast and easy-to-use library for LLM inference and serving, featuring
@@ -177,7 +184,9 @@ export PATH=%{rocmllvm_bindir}:$PATH
 export HIP_CLANG_PATH=%{rocmllvm_bindir}
 # Do not bundle triton_kernels into vllm/third_party
 export VLLM_SKIP_TRITON_KERNELS=1
-export CMAKE_ARGS="-DCMAKE_HIP_FLAGS=--rocm-device-lib-path=$(%{rocmllvm_bindir}/clang -print-resource-dir)/amdgcn/bitcode"
+export HIP_DEVICE_LIB_PATH="$(%{rocmllvm_bindir}/clang -print-resource-dir)/lib/amdgcn/bitcode"
+export HIPFLAGS="--rocm-device-lib-path=$HIP_DEVICE_LIB_PATH"
+export CMAKE_ARGS="-DCMAKE_HIP_FLAGS=--rocm-device-lib-path=$HIP_DEVICE_LIB_PATH -DCMAKE_HIP_COMPILER_ID_TEST_FLAGS_FIRST=-c"
 %else
 export VLLM_VERSION_OVERRIDE=%{version}+cpu
 export VLLM_TARGET_DEVICE=cpu

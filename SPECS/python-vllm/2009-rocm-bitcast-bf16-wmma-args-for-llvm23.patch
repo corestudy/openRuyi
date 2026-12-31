@@ -1,0 +1,42 @@
+From a9d41fead9b8a05cacbe06c7b0d74f9486fae96a Mon Sep 17 00:00:00 2001
+From: corestudy <xianglun.ruyi@isrc.iscas.ac.cn>
+Date: Thu, 31 Dec 2026 15:01:31 +0800
+Subject: [PATCH] ROCm: bitcast v16bf16 to v16i16 for LLVM 23 bf16 WMMA builtin
+
+Clang 23 declares __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32 with
+'short __attribute__((ext_vector_type(16)))' parameters rather than
+'__bf16 __attribute__((ext_vector_type(16)))', causing q_gemm_rdna3_wmma.hip
+to fail compilation on gfx1100.
+
+Bitcast the v16bf16 operands to v16i16 via __builtin_bit_cast before
+invoking the builtin.
+
+Signed-off-by: corestudy <xianglun.ruyi@isrc.iscas.ac.cn>
+---
+ csrc/rocm/q_gemm_rdna3_wmma.cu | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/csrc/rocm/q_gemm_rdna3_wmma.cu b/csrc/rocm/q_gemm_rdna3_wmma.cu
+index 966d5df..53aa6c1 100644
+--- a/csrc/rocm/q_gemm_rdna3_wmma.cu
++++ b/csrc/rocm/q_gemm_rdna3_wmma.cu
+@@ -285,13 +285,15 @@ __host__ __device__ static inline int compute_wmma_k_split_mn(
+ // Native AMDGPU vector types expected by the WMMA built-ins.
+ using v16fp16 = _Float16 __attribute__((ext_vector_type(16)));
+ using v16bf16 = __bf16 __attribute__((ext_vector_type(16)));
++using v16i16 = short __attribute__((ext_vector_type(16)));
+ using v8fp32 = float __attribute__((ext_vector_type(8)));
+ 
+ __device__ __forceinline__ v8fp32 wmma_mma(v16fp16 a, v16fp16 b, v8fp32 c) {
+   return __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a, b, c);
+ }
+ __device__ __forceinline__ v8fp32 wmma_mma(v16bf16 a, v16bf16 b, v8fp32 c) {
+-  return __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32(a, b, c);
++  return __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32(
++      __builtin_bit_cast(v16i16, a), __builtin_bit_cast(v16i16, b), c);
+ }
+ 
+ // Map HIP wrapper types (half, __hip_bfloat16) to native compiler types
+-- 
+2.47.3
+

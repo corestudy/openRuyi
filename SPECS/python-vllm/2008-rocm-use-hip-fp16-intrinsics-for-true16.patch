@@ -1,0 +1,62 @@
+From 50e2989241ebb2a73b9088922daf9cd50fb6cd4d Mon Sep 17 00:00:00 2001
+From: corestudy <xianglun.ruyi@isrc.iscas.ac.cn>
+Date: Thu, 31 Dec 2026 13:39:44 +0800
+Subject: [PATCH] ROCm: use HIP fp16 intrinsics instead of 16-bit inline asm in
+ dtype_float16.cuh
+
+LLVM 23 enables True16 mode on gfx11/gfx12 targets, where scalar 16-bit
+AMDGPU instructions such as v_cvt_f16_f32 reject 32-bit VGPR operands with
+'operands are not valid for this GPU or mode'.
+
+Use the <hip/hip_fp16.h> intrinsics (__half2float, __float2half, __hadd,
+__hmul) in the ROCm branches of dtype_float16.cuh so LLVM selects valid
+register encodings across both True16 and Fake16 AMDGPU targets.
+
+Signed-off-by: corestudy <xianglun.ruyi@isrc.iscas.ac.cn>
+---
+ csrc/attention/dtype_float16.cuh | 8 ++++----
+ 1 file changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/csrc/attention/dtype_float16.cuh b/csrc/attention/dtype_float16.cuh
+index 3a1815f..0d39382 100644
+--- a/csrc/attention/dtype_float16.cuh
++++ b/csrc/attention/dtype_float16.cuh
+@@ -89,7 +89,7 @@ inline __device__ float half_to_float(uint16_t h) {
+ #ifndef USE_ROCM
+   asm volatile("cvt.f32.f16 %0, %1;\n" : "=f"(f) : "h"(h));
+ #else
+-  asm volatile("v_cvt_f32_f16 %0, %1;" : "=v"(f) : "v"(h));
++  f = __half2float(__ushort_as_half(h));
+ #endif
+   return f;
+ }
+@@ -120,7 +120,7 @@ inline __device__ uint16_t float_to_half(float f) {
+ #ifndef USE_ROCM
+   asm volatile("cvt.rn.f16.f32 %0, %1;\n" : "=h"(tmp.u16[0]) : "f"(f));
+ #else
+-  asm volatile("v_cvt_f16_f32 %0, %1;\n" : "=v"(tmp.u32) : "v"(f));
++  tmp.u16[0] = __half_as_ushort(__float2half(f));
+ #endif
+   return tmp.u16[0];
+ }
+@@ -152,7 +152,7 @@ inline __device__ uint16_t add(uint16_t a, uint16_t b) {
+ #ifndef USE_ROCM
+   asm volatile("add.f16 %0, %1, %2;\n" : "=h"(c) : "h"(a), "h"(b));
+ #else
+-  asm volatile("v_add_f16 %0, %1, %2;\n" : "=v"(c) : "v"(a), "v"(b));
++  c = __half_as_ushort(__hadd(__ushort_as_half(a), __ushort_as_half(b)));
+ #endif
+   return c;
+ }
+@@ -211,7 +211,7 @@ inline __device__ uint16_t mul(uint16_t a, uint16_t b) {
+ #ifndef USE_ROCM
+   asm volatile("mul.f16 %0, %1, %2;\n" : "=h"(c) : "h"(a), "h"(b));
+ #else
+-  asm volatile("v_mul_f16 %0, %1, %2;\n" : "=v"(c) : "v"(a), "v"(b));
++  c = __half_as_ushort(__hmul(__ushort_as_half(a), __ushort_as_half(b)));
+ #endif
+   return c;
+ }
+-- 
+2.47.3
+
