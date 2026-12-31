@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: (C) 2026 Institute of Software, Chinese Academy of Sciences (ISCAS)
 # SPDX-FileCopyrightText: (C) 2026 openRuyi Project Contributors
 # SPDX-FileContributor: Li Guan <guanli.oerv@isrc.iscas.ac.cn>
+# SPDX-FileContributor: corestudy <xianglun.ruyi@isrc.iscas.ac.cn>
 #
 # SPDX-License-Identifier: MulanPSL-2.0
 
@@ -223,6 +224,9 @@ Requires:       %{name}-writer%{?_isa} = %{version}-%{release}
 # System lp_solve 5.5.2.14 finds the true knapsack optimum (6987 instead of 6981).
 # https://github.com/LibreOffice/core/commit/bfc9cfdecf54885bb0d38ad29fee36affd0d9df5
 1001-correct-knapsack-optimum.patch
+# Backport xmlsecurity reference URI hunk for system xmlsec 1.3.13 from upstream commit 5d2c131e585d4fc6c7f89e9d7be3a55e80c8a5dd.
+# https://github.com/LibreOffice/core/commit/5d2c131e585d4fc6c7f89e9d7be3a55e80c8a5dd
+1002-allow-odf-ooxml-reference-uris-xmlsec-1.3.13.patch
 # Preserve encoded formula errors across matrix aggregates on canonical-NaN architectures.
 2000-preserve-formula-errors-in-matrix-aggregates.patch
 %ifarch riscv64
