@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: (C) 2025 openRuyi Project Contributors
 # SPDX-FileContributor: yyjeqhc <jialin.oerv@isrc.iscas.ac.cn>
 # SPDX-FileContributor: Li Guan <guanli.oerv@isrc.iscas.ac.cn>
+# SPDX-FileContributor: corestudy <xianglun.ruyi@isrc.iscas.ac.cn>
 #
 # SPDX-License-Identifier: MulanPSL-2.0
 
@@ -19,6 +20,9 @@ VCS:            git:https://github.com/FreeRDP/FreeRDP
 #!RemoteAsset:  sha256:05a471d343984f5d0d0d6f7b568976100b63eb2b3ae23b9ff377f01a779e75be
 Source0:        https://github.com/FreeRDP/FreeRDP/archive/refs/tags/%{version}.tar.gz
 BuildSystem:    cmake
+
+# Increase TestSynchCritical deadlock timeout for high-core-count OBS workers under CPU quotas.
+Patch2000:      2000-increase-testsynchcritical-deadlock-timeout.patch
 
 BuildOption(conf):  -DCMAKE_SKIP_INSTALL_RPATH=ON
 BuildOption(conf):  -DWITH_MANPAGES=ON

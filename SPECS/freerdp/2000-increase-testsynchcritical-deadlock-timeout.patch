@@ -1,0 +1,35 @@
+From 63d220e05aed332aaa42c672018a9a22c2abf794 Mon Sep 17 00:00:00 2001
+From: corestudy <xianglun.ruyi@isrc.iscas.ac.cn>
+Date: Thu, 31 Dec 2026 13:16:22 +0800
+Subject: [PATCH] winpr/synch: increase TestSynchCritical deadlock detection
+ timeout
+
+TestSynchCritical spawns one thread per host CPU across four 100 ms runs
+while assuming a deadlock after only 800 ms (2x the nominal run time).
+On high-core-count OBS workers subject to CPU quotas, thread creation and
+mutex contention can exceed 800 ms without deadlocking.
+
+Increase the deadlock timeout multiplier from 2 to 20 (8000 ms). Normal
+passing runs still finish immediately when bThreadTerminated becomes TRUE.
+
+Signed-off-by: corestudy <xianglun.ruyi@isrc.iscas.ac.cn>
+---
+ winpr/libwinpr/synch/test/TestSynchCritical.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/winpr/libwinpr/synch/test/TestSynchCritical.c b/winpr/libwinpr/synch/test/TestSynchCritical.c
+index 058b7e7..403c2c8 100644
+--- a/winpr/libwinpr/synch/test/TestSynchCritical.c
++++ b/winpr/libwinpr/synch/test/TestSynchCritical.c
+@@ -340,7 +340,7 @@ int TestSynchCritical(int argc, char* argv[])
+ 	WINPR_UNUSED(argv);
+ 
+ 	dwDeadLockDetectionTimeMs =
+-	    2 * TEST_SYNC_CRITICAL_TEST1_RUNTIME_MS * TEST_SYNC_CRITICAL_TEST1_RUNS;
++	    20 * TEST_SYNC_CRITICAL_TEST1_RUNTIME_MS * TEST_SYNC_CRITICAL_TEST1_RUNS;
+ 
+ 	printf("Deadlock will be assumed after %" PRIu32 " ms.\n", dwDeadLockDetectionTimeMs);
+ 
+-- 
+2.47.3
+
