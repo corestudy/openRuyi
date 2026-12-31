@@ -1,10 +1,15 @@
 # SPDX-FileCopyrightText: (C) 2026 Institute of Software, Chinese Academy of Sciences (ISCAS)
 # SPDX-FileCopyrightText: (C) 2026 openRuyi Project Contributors
 # SPDX-FileContributor: Gui-Yue <xiangwei.riscv@isrc.iscas.ac.cn>
+# SPDX-FileContributor: corestudy <xianglun.ruyi@isrc.iscas.ac.cn>
 #
 # SPDX-License-Identifier: MulanPSL-2.0
 
 %global srcname paddlepaddle
+
+# Disable LTO to avoid exhausting worker disk and memory with hundreds of
+# parallel .ltrans partitions during libpaddle_inference.so linking.
+%global _lto_cflags %{nil}
 
 # Base package is CPU-only. ONNX Runtime integration is left as an explicit
 # opt-in path for future backend work.
@@ -64,6 +69,11 @@ BuildRequires:  pyproject-rpm-macros
 BuildRequires:  cmake
 BuildRequires:  ninja
 BuildRequires:  gcc-c++
+%ifnarch riscv64
+# Use lld on non-riscv64 architectures to cut peak linker memory and link time
+# for the large Paddle shared libraries (riscv64 forces bfd below).
+BuildRequires:  lld
+%endif
 BuildRequires:  git
 BuildRequires:  patchelf
 BuildRequires:  cpp-threadpool-devel
@@ -230,7 +240,16 @@ export CFLAGS="${CFLAGS:+${CFLAGS} }-fuse-ld=bfd"
 # Reduce C++ compile-time memory pressure on riscv64 workers.
 export CXXFLAGS="${CXXFLAGS:+${CXXFLAGS} }-fuse-ld=bfd -fno-var-tracking-assignments"
 export LDFLAGS="${LDFLAGS:+${LDFLAGS} }-fuse-ld=bfd -Wl,--no-keep-memory -Wl,--reduce-memory-overheads"
+export MAX_JOBS=2
 export CMAKE_BUILD_PARALLEL_LEVEL=2
+%else
+# Paddle's setup.py ignores CMAKE_BUILD_PARALLEL_LEVEL and defaults to
+# multiprocessing.cpu_count() unless MAX_JOBS is set, which oversubscribes
+# shared multi-hundred-core OBS workers and crashes the worker during parallel
+# linking of libpaddle_inference.so, libpaddle_inference_c.so, and libpaddle.so.
+export MAX_JOBS="%{_smp_build_ncpus}"
+export CMAKE_BUILD_PARALLEL_LEVEL="%{_smp_build_ncpus}"
+export LDFLAGS="%{build_ldflags} -fuse-ld=lld"
 %endif
 %pyproject_wheel
 
