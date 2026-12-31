@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: (C) 2026 Institute of Software, Chinese Academy of Sciences (ISCAS)
 # SPDX-FileCopyrightText: (C) 2026 openRuyi Project Contributors
 # SPDX-FileContributor: jingyupu <pujingyu@iscas.ac.cn>
+# SPDX-FileContributor: corestudy <xianglun.ruyi@isrc.iscas.ac.cn>
 #
 # SPDX-License-Identifier: MulanPSL-2.0
 
@@ -20,6 +21,10 @@ VCS:            git:https://invent.kde.org/frameworks/kiconthemes
 #!RemoteAsset:  sha256:1bd4fe3246af5527c136afc650703e5231b8b2de32ca1eac48fa310adece8db8
 Source:         https://download.kde.org/stable/frameworks/6.32/%{rname}-%{version}.tar.xz
 BuildSystem:    cmake
+
+# kiconengine_unittest and kpixmapsequenceloadertest both delete and populate
+# the shared qttest GenericDataLocation/icons directory, racing under parallel CTest.
+BuildOption(check):  -j1
 
 BuildRequires:  kf6-extra-cmake-modules >= %{_kf6_version}
 BuildRequires:  qt6-qtbase-private-devel >= %{qt6_version}
